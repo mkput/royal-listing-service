@@ -14,7 +14,9 @@ PostgreSQL is used instead of MongoDB/mock data so the API reads from a real dat
 
 ```
 go-api/
-├── cmd/api/main.go              # entry point: config, DB, wiring, server
+├── cmd/
+│   ├── api/main.go              # entry point: config, DB, wiring, server
+│   └── seed/main.go             # seeder command
 ├── internal/
 │   ├── config/                  # env var loading
 │   ├── database/                # pgx connection pool
@@ -22,8 +24,10 @@ go-api/
 │   ├── repository/              # SQL queries
 │   ├── service/                 # business logic (attach bids, not-found rules)
 │   ├── handler/                 # HTTP handlers (parse request, write JSON)
-│   └── router/                  # route registration
-├── migrations/001_init.sql      # schema + seed data
+│   ├── router/                  # route registration
+│   └── seeder/                  # creates tables + generates products and bids
+├── migrations/001_init.sql      # table schema (embedded into the seeder)
+├── Makefile                     # run, seed, build commands
 └── docker-compose.yml           # local PostgreSQL
 ```
 
@@ -31,28 +35,52 @@ Request flow: `router → handler → service → repository → PostgreSQL`.
 
 ## Run
 
+Run `make` to list all commands.
+
 ### 1. Start PostgreSQL
 
-With Docker (schema and seed data load automatically on first start):
+With Docker:
 
 ```bash
-docker compose up -d
+make db-up
 ```
 
-Or with an existing local PostgreSQL:
+Or create the database on an existing local PostgreSQL:
 
 ```bash
-createdb royal_listing
-psql -d royal_listing -f migrations/001_init.sql
+make db-create
 ```
 
-### 2. Start the API
+### 2. Seed the database
 
 ```bash
-go run ./cmd/api
+make seed          # creates tables, then inserts products and bids
+make seed-reset    # wipes products and bids, then seeds again
+```
+
+The seeder is written in Go (`internal/seeder`). It creates the tables if they
+don't exist, then inserts 8 products and 27 bids in one transaction. Plain
+`make seed` skips a database that already has products.
+
+Generated bids follow auction rules: each bid beats the previous highest by at
+least `minBidAmount`, the same bidder never bids twice in a row, and bids are
+dated after the listing. A fixed random seed makes every run produce the same
+amounts and bidders. One product has no bids, to show the empty case.
+
+### 3. Start the API
+
+```bash
+make run
 ```
 
 The server listens on `http://localhost:8080`.
+
+### Without make
+
+```bash
+go run ./cmd/seed          # add -reset to wipe and reseed
+go run ./cmd/api
+```
 
 ## Environment variables
 
@@ -61,10 +89,12 @@ The server listens on `http://localhost:8080`.
 | `PORT`         | `8080`                                                      | HTTP port                    |
 | `DATABASE_URL` | `postgres://localhost:5432/royal_listing?sslmode=disable`   | PostgreSQL connection string |
 
-When using `docker compose`, set the URL with credentials:
+When using Docker, pass the URL with credentials:
 
 ```bash
-DATABASE_URL="postgres://postgres:postgres@localhost:5432/royal_listing?sslmode=disable" go run ./cmd/api
+export DATABASE_URL="postgres://postgres:postgres@localhost:5432/royal_listing?sslmode=disable"
+make seed
+make run
 ```
 
 See `.env.example` for reference values.
@@ -85,10 +115,10 @@ curl localhost:8080/health
 
 curl localhost:8080/api/khawarilapitest/products
 # [{"id":1,"name":"Vintage Rolex Submariner 5513","description":"...","startingBid":150000000,
-#   "minBidAmount":5000000,"createdAt":"...","bidHistory":[{"id":3,"bidderName":"citra","amount":170000000,"createdAt":"..."}]}, ...]
+#   "minBidAmount":5000000,"createdAt":"...","bidHistory":[{"id":5,"bidderName":"fajar","amount":205000000,"createdAt":"..."}]}, ...]
 
 curl localhost:8080/api/khawarilapitest/products/1/bid-history
-# {"productId":1,"bids":[{"id":3,"bidderName":"citra","amount":170000000,"createdAt":"..."}, ...]}
+# {"productId":1,"bids":[{"id":5,"bidderName":"fajar","amount":205000000,"createdAt":"..."}, ...]}
 ```
 
 Bids are ordered newest first. Amounts are integers (IDR, no decimals).
